@@ -123,7 +123,7 @@
   /* WEIGHT INPUT */
   .weight-input-row { display: flex; align-items: center; gap: 8px; margin: 8px 0; flex-wrap: wrap; }
   .weight-input-row label { font-size: 0.78rem; font-weight: 600; color: var(--ink-soft); }
-  .weight-input { width: 70px; padding: 5px 8px; border: 1.5px solid #d0c9bc; border-radius: 8px; font-size: 0.85rem; font-weight: 600; font-family: inherit; background: #fff; color: var(--ink); outline: none; }
+  .weight-input { width: 70px; padding: 5px 8px; border: 1.5px solid #d0c9bc; border-radius: 8px; font-size: 16px; font-weight: 600; font-family: inherit; background: #fff; color: var(--ink); outline: none; }
   .weight-input:focus { border-color: var(--iron); }
   .weight-unit { font-size: 0.78rem; color: var(--ink-soft); font-weight: 600; }
 
@@ -185,7 +185,7 @@
   .modal-subtitle { font-size: 0.85rem; color: var(--ink-soft); margin-bottom: 20px; }
   .setup-grid { display: grid; gap: 14px; }
   .setup-field label { display: block; font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-soft); margin-bottom: 6px; }
-  .setup-field input, .setup-field select { width: 100%; padding: 10px 12px; border: 1.5px solid #e0d9ce; border-radius: 10px; font-size: 0.95rem; font-family: inherit; background: #fdfaf5; color: var(--ink); outline: none; }
+  .setup-field input, .setup-field select { width: 100%; padding: 10px 12px; border: 1.5px solid #e0d9ce; border-radius: 10px; font-size: 16px; font-family: inherit; background: #fdfaf5; color: var(--ink); outline: none; }
   .modal-btn { width: 100%; padding: 14px; background: var(--ink); color: #fff; border: none; border-radius: 12px; font-size: 1rem; font-weight: 700; cursor: pointer; margin-top: 16px; font-family: inherit; transition: background 0.2s; }
   .modal-btn.iron { background: var(--iron); }
 
@@ -213,6 +213,7 @@
   .footer-actions { display: flex; flex-direction: column; align-items: center; gap: 10px; margin-top: 36px; padding-top: 18px; border-top: 1px solid #e8e2d6; }
   .data-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
   .data-btn { background: #ede8de; color: var(--ink); border: none; padding: 7px 14px; border-radius: 8px; font-size: 0.78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
+  .data-btn.active-wake { background: var(--core-bg); color: var(--core); }
   .reset-btn { background: none; border: none; color: var(--ink-faint); font-size: 0.73rem; text-decoration: underline; cursor: pointer; }
 
   /* IRON DAYS PICKER */
@@ -305,6 +306,7 @@
 
   <div class="footer-actions">
     <div class="data-row">
+      <button class="data-btn active-wake" id="wakeToggle" onclick="toggleKeepAwake()">🔆 Screen stays on</button>
       <button class="data-btn" onclick="exportData()">💾 Backup</button>
       <button class="data-btn" onclick="document.getElementById('importFile').click()">📂 Restore</button>
       <button class="data-btn" onclick="openIronSetup()">⚙️ Iron Setup</button>
@@ -365,6 +367,9 @@ let playerStats = { core: { xp: 0, lvl: 1 }, power: { xp: 0, lvl: 1 }, mob: { xp
 let injurySwaps = {};
 // Which days (0=Mon .. 6=Sun) are Iron days. null => derive default from trainingDays.
 let ironDays = null;
+// Screen Wake Lock — keep the phone awake during a workout.
+let keepAwake = true;
+let wakeLock = null;
 
 let equipmentAvailable = {
   barbell: true, dumbbells: true, pullup_bar: true, rings: false, cables: false,
@@ -407,7 +412,7 @@ function saveGame() {
       currentWeek, currentDayIdx, currentFocus, currentMode, trainingDays,
       playerStats, userOverrides, activeSchedule, ironSetup, weightLogs,
       modifiers, completedStats: serializedCompleted, setCompletions,
-      warmupCompletions, equipmentAvailable, injurySwaps, ironDays
+      warmupCompletions, equipmentAvailable, injurySwaps, ironDays, keepAwake
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch(e) { console.warn('Save failed:', e); }
@@ -432,6 +437,7 @@ function loadGame() {
     warmupCompletions = data.warmupCompletions || {};
     if (data.equipmentAvailable) equipmentAvailable = Object.assign({}, equipmentAvailable, data.equipmentAvailable);
     injurySwaps = data.injurySwaps || {};
+    keepAwake = data.keepAwake !== undefined ? !!data.keepAwake : true;
     // Rebuild completedStats as proper Sets, keyed by "week_day". Legacy day-only
     // keys (0..6) simply won't match the new keys, so old weeks start clean.
     completedStats = {};
@@ -1752,6 +1758,52 @@ function showToast(msg) {
   setTimeout(() => el.classList.remove('show'), 2500);
 }
 
+// ===================================================
+// SCREEN WAKE LOCK — keep the phone awake during a session
+// ===================================================
+function wakeLockSupported() { return ('wakeLock' in navigator); }
+
+async function acquireWakeLock() {
+  if (!keepAwake || !wakeLockSupported()) return;
+  if (wakeLock && !wakeLock.released) return;         // already held
+  if (document.visibilityState !== 'visible') return; // can only lock while visible
+  try {
+    wakeLock = await navigator.wakeLock.request('screen');
+    wakeLock.addEventListener('release', () => {});
+  } catch (e) { /* e.g. low battery or not permitted — fail quietly */ }
+}
+
+async function releaseWakeLock() {
+  try { if (wakeLock) { await wakeLock.release(); } } catch (e) {}
+  wakeLock = null;
+}
+
+function updateWakeLockUI() {
+  const btn = document.getElementById('wakeToggle');
+  if (!btn) return;
+  if (!wakeLockSupported()) {
+    btn.textContent = '🔆 Keep Screen On (unsupported)';
+    btn.disabled = true;
+    btn.style.opacity = '0.5';
+    return;
+  }
+  btn.textContent = keepAwake ? '🔆 Screen stays on' : '🌙 Screen may sleep';
+  btn.classList.toggle('active-wake', keepAwake);
+}
+
+function toggleKeepAwake() {
+  keepAwake = !keepAwake;
+  if (keepAwake) acquireWakeLock(); else releaseWakeLock();
+  saveGame();
+  updateWakeLockUI();
+  showToast(keepAwake ? '🔆 Screen will stay on' : '🌙 Screen can sleep now');
+}
+
+// The OS auto-releases the lock when the tab is hidden; re-acquire on return.
+document.addEventListener('visibilitychange', () => {
+  if (document.visibilityState === 'visible' && keepAwake) acquireWakeLock();
+});
+
 function setMode(mode) {
   currentMode = mode;
   if (!Array.isArray(ironDays) || ironDays.length !== 7) ironDays = getIronDayPattern(trainingDays);
@@ -1828,6 +1880,8 @@ function boot() {
     saveGame();
   }
   refreshUI();
+  updateWakeLockUI();
+  acquireWakeLock();
 }
 
 boot();
