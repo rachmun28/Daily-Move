@@ -214,6 +214,21 @@
   .data-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
   .data-btn { background: #ede8de; color: var(--ink); border: none; padding: 7px 14px; border-radius: 8px; font-size: 0.78rem; font-weight: 600; cursor: pointer; font-family: inherit; }
   .reset-btn { background: none; border: none; color: var(--ink-faint); font-size: 0.73rem; text-decoration: underline; cursor: pointer; }
+
+  /* IRON DAYS PICKER */
+  .iron-days-picker { display: flex; align-items: center; gap: 5px; margin-bottom: 12px; flex-wrap: wrap; }
+  .iron-days-label { font-size: 0.65rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: #b0aa9a; margin-right: 2px; }
+  .iron-day-chip { width: 30px; height: 30px; border-radius: 8px; border: 1.5px solid #555; background: #333; color: #ccc; font-size: 0.75rem; font-weight: 700; cursor: pointer; transition: all 0.2s; padding: 0; }
+  .iron-day-chip:hover { border-color: #888; }
+  .iron-day-chip.on { background: var(--iron); border-color: var(--iron); color: #fff; }
+
+  /* IRON HISTORY / SUGGESTION PANEL */
+  .hist-panel { background: #faf5f4; border: 1.5px solid rgba(139,58,58,0.22); border-radius: 12px; padding: 12px 14px; margin: 10px 0; }
+  .hist-title { font-size: 0.72rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.06em; color: var(--iron); margin-bottom: 8px; }
+  .hist-line { font-size: 0.85rem; color: var(--ink); margin-bottom: 6px; }
+  .hist-suggest { font-size: 0.85rem; color: var(--ink-soft); margin-bottom: 8px; }
+  .hist-note { display: block; font-size: 0.72rem; color: var(--ink-faint); margin-top: 2px; }
+  .hist-apply { margin-top: 2px; }
 </style>
 </head>
 <body>
@@ -250,6 +265,8 @@
       </select>
     </div>
   </div>
+
+  <div class="iron-days-picker" id="ironDaysPicker" style="display:none;"></div>
 
   <div class="stats-board">
     <div class="stat-col">
@@ -346,6 +363,8 @@ const timerState = {};
 let activeSchedule = [];
 let playerStats = { core: { xp: 0, lvl: 1 }, power: { xp: 0, lvl: 1 }, mob: { xp: 0, lvl: 1 }, iron: { xp: 0, lvl: 1 } };
 let injurySwaps = {};
+// Which days (0=Mon .. 6=Sun) are Iron days. null => derive default from trainingDays.
+let ironDays = null;
 
 let equipmentAvailable = {
   barbell: true, dumbbells: true, pullup_bar: true, rings: false, cables: false,
@@ -360,28 +379,35 @@ function meetsEquipmentRequirements(equipArray) {
   return equipArray.every(eq => !!equipmentAvailable[eq]);
 }
 
-// FIX: ensure completedStats[i] is always a Set for all 7 days
-function ensureCompletedStats() {
-  for (let i = 0; i < 7; i++) {
-    if (!(completedStats[i] instanceof Set)) {
-      completedStats[i] = new Set(Array.isArray(completedStats[i]) ? completedStats[i] : []);
-    }
-  }
+// Completions are keyed by BOTH week and day so each week is a clean slate.
+function dayKey(week, day) {
+  return `${week == null ? currentWeek : week}_${day == null ? currentDayIdx : day}`;
 }
+// Returns the Set of completed exercise IDs for the current week+day, creating it if needed.
+function getCompleted() {
+  const k = dayKey();
+  if (!(completedStats[k] instanceof Set)) {
+    completedStats[k] = new Set(Array.isArray(completedStats[k]) ? completedStats[k] : []);
+  }
+  return completedStats[k];
+}
+// Back-compat alias used by older call sites.
+function ensureCompletedStats() { getCompleted(); }
 
 // ===================================================
 // SAVE / LOAD
 // ===================================================
 function saveGame() {
   try {
-    ensureCompletedStats();
     const serializedCompleted = {};
-    for (let i = 0; i < 7; i++) serializedCompleted[i] = Array.from(completedStats[i]);
+    Object.keys(completedStats).forEach(k => {
+      serializedCompleted[k] = (completedStats[k] instanceof Set) ? Array.from(completedStats[k]) : (completedStats[k] || []);
+    });
     const payload = {
       currentWeek, currentDayIdx, currentFocus, currentMode, trainingDays,
       playerStats, userOverrides, activeSchedule, ironSetup, weightLogs,
       modifiers, completedStats: serializedCompleted, setCompletions,
-      warmupCompletions, equipmentAvailable, injurySwaps
+      warmupCompletions, equipmentAvailable, injurySwaps, ironDays
     };
     localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
   } catch(e) { console.warn('Save failed:', e); }
@@ -406,12 +432,16 @@ function loadGame() {
     warmupCompletions = data.warmupCompletions || {};
     if (data.equipmentAvailable) equipmentAvailable = Object.assign({}, equipmentAvailable, data.equipmentAvailable);
     injurySwaps = data.injurySwaps || {};
-    // FIX: rebuild completedStats as proper Sets
+    // Rebuild completedStats as proper Sets, keyed by "week_day". Legacy day-only
+    // keys (0..6) simply won't match the new keys, so old weeks start clean.
     completedStats = {};
     const raw = data.completedStats || {};
-    for (let i = 0; i < 7; i++) {
-      completedStats[i] = new Set(Array.isArray(raw[i]) ? raw[i] : []);
-    }
+    Object.keys(raw).forEach(k => {
+      completedStats[k] = new Set(Array.isArray(raw[k]) ? raw[k] : []);
+    });
+    ironDays = (Array.isArray(data.ironDays) && data.ironDays.length === 7)
+      ? data.ironDays.map(v => !!v)
+      : getIronDayPattern(trainingDays);
     activeSchedule = data.activeSchedule && data.activeSchedule.length === 7 ? data.activeSchedule : generateSchedule(currentFocus);
     return true;
   } catch(e) {
@@ -777,20 +807,33 @@ const ironDB = {
   powell_raise: { name:'Powell Raise', cat:'iron', theme:'theme-iron', equip:['dumbbells'], warmup:[], desc:'Lie on side. Sweep DB from hip to overhead.', cues:['Thumb down','Full arc'] },
   hack_squat_bb: { name:'Barbell Hack Squat', cat:'iron', theme:'theme-iron', equip:['barbell'], warmup:[], desc:'Bar behind legs. Squat down keeping torso upright.', cues:['Torso tall','Push knees out'] },
   ghr: { name:'Glute-Ham Raise', cat:'iron', theme:'theme-iron', equip:['ghr_machine'], warmup:[], desc:'Lower body from horizontal, pull back with hamstrings.', cues:['Neutral spine','Hams pull'] },
-  kot_split_squat: { name:'KOT Split Squat', cat:'iron', theme:'theme-iron', equip:[], warmup:[], desc:'Drive knee far past toes. Rebuilds patellar tendon.', cues:['Heel stays down','Load the knee'] }
+  kot_split_squat: { name:'KOT Split Squat', cat:'iron', theme:'theme-iron', equip:[], warmup:[], desc:'Drive knee far past toes. Rebuilds patellar tendon.', cues:['Heel stays down','Load the knee'] },
+  // Vertical pull (lats) — the main gap in a barbell/DB program
+  pullup: { name:'Pull-Up', cat:'iron', theme:'theme-iron', equip:['pullup_bar'], warmup:[], desc:'Full dead hang, pull chin over the bar. Add weight (belt or DB between feet) once you clear the rep target.', cues:['Full hang at bottom','Lead with the chest','Control the negative'] },
+  db_pullover: { name:'Dumbbell Pullover', cat:'iron', theme:'theme-iron', equip:['dumbbells'], warmup:[], desc:'Lie on a bench or floor, lower one DB behind your head, pull it back over your chest with the lats.', cues:['Feel the lat stretch','Slight elbow bend','Keep ribs down'] },
+  face_pull: { name:'Face Pull', cat:'iron', theme:'theme-iron', equip:['bands'], warmup:[], desc:'Pull a band toward your face, elbows high, rotating hands back. Bulletproofs rear delts and upper back.', cues:['Elbows high','Pull to eyebrows','Squeeze rear delts'] },
+  // Calves
+  db_calf_raise: { name:'DB Calf Raise', cat:'iron', theme:'theme-iron', equip:['dumbbells'], warmup:[], desc:'Hold DBs, rise onto your toes (on an edge for extra range). Pause hard at the top.', cues:['Full stretch at bottom','Pause at the top','Slow tempo'] },
+  // Direct core (loaded)
+  hanging_leg_raise: { name:'Hanging Leg Raise', cat:'iron', theme:'theme-iron', equip:['pullup_bar'], warmup:[], desc:'Hang from the bar and raise straight legs to parallel or higher, no swing.', cues:['No swinging','Curl the pelvis up','Control the descent'] },
+  db_situp: { name:'Weighted Sit-Up', cat:'iron', theme:'theme-iron', equip:['dumbbells'], warmup:[], desc:'Hold a DB at the chest and perform a full-range sit-up under control.', cues:['Slow negative','Full range of motion','Chin tucked'] },
+  hanging_knee_raise: { name:'Hanging Knee Raise', cat:'iron', theme:'theme-iron', equip:['pullup_bar'], warmup:[], desc:'Hang from the bar and draw your knees to your chest. Easier scaling of the leg raise.', cues:['No swing','Curl knees up','Lower slowly'] },
+  russian_twist: { name:'Russian Twist', cat:'iron', theme:'theme-iron', equip:[], warmup:[], desc:'Sit in a V, feet up. Rotate side to side, tapping the floor by each hip (count = both sides). Hold a DB or plate to load it.', cues:['Rotate from the torso','Feet off the floor','Control the pace'] }
 };
 
 const ironPools = {
   push: ['db_incline','flat_db_bench','db_lateral','banded_lateral','db_tricep_ext','jm_press','tate_press','svend_press','cuban_press','powell_raise'],
-  pull: ['db_row','seal_row','barbell_row','db_curl','barbell_curl','zottman_curl'],
-  legs: ['db_split_squat','db_bstance_squat','db_rdl','db_goblet','db_rfe_split','hack_squat_bb','ghr','kot_split_squat']
+  pull: ['db_row','seal_row','barbell_row','db_curl','barbell_curl','zottman_curl','pullup','db_pullover','face_pull'],
+  legs: ['db_split_squat','db_bstance_squat','db_rdl','db_goblet','db_rfe_split','hack_squat_bb','ghr','kot_split_squat','db_calf_raise'],
+  core: ['hanging_leg_raise','hanging_knee_raise','db_situp','russian_twist']
 };
-const bonusPool = [...ironPools.push, ...ironPools.pull, ...ironPools.legs];
+const bonusPool = [...ironPools.push, ...ironPools.pull, ...ironPools.legs, ...ironPools.core];
 
 function getIronSubCat(exId) {
   if (ironPools.push.includes(exId)) return 'push';
   if (ironPools.pull.includes(exId)) return 'pull';
   if (ironPools.legs.includes(exId)) return 'legs';
+  if (ironPools.core.includes(exId)) return 'core';
   return null;
 }
 
@@ -834,8 +877,9 @@ const ironFocusTemplates = {
   two_day_fullbody: {
     name: '2-Day Full Body',
     sessions: {
-      a: { title:'Full Body A', lifts:['squat','bench','deadlift_light','db_row','db_lateral'] },
-      b: { title:'Full Body B', lifts:['deadlift','ohp','squat_light','db_incline','db_curl'] }
+      // Original layout + one accessory each to round it out (swap via the pool list)
+      a: { title:'Full Body A', lifts:['squat','bench','deadlift_light','db_row','db_lateral','hanging_leg_raise'] },
+      b: { title:'Full Body B', lifts:['deadlift','ohp','squat_light','db_incline','db_curl','pullup'] }
     }
   }
 };
@@ -961,6 +1005,80 @@ function setModifier(exId, modValue) {
 }
 
 // ===================================================
+// IRON HISTORY & WEIGHT SUGGESTIONS
+// ===================================================
+// Find the most recent PRIOR week this exercise was logged. Keys look like
+// "db_incline_3" — the trailing "_<number>" is the week, so parse from the last "_".
+function getLastLog(exId) {
+  let best = null;
+  Object.keys(weightLogs).forEach(key => {
+    const idx = key.lastIndexOf('_');
+    if (idx === -1) return;
+    const id = key.slice(0, idx);
+    const w = parseInt(key.slice(idx + 1), 10);
+    if (id !== exId || isNaN(w) || w >= currentWeek) return;
+    const v = weightLogs[key];
+    if (!v || typeof v.weight !== 'number') return;
+    if (!best || w > best.week) best = { week: w, weight: v.weight, sets: v.sets, reps: v.reps };
+  });
+  return best;
+}
+
+// Epley estimate of 1RM from a working set.
+function estimate1RM(weight, reps) {
+  if (!weight) return 0;
+  return weight * (1 + (reps || 1) / 30);
+}
+
+// Suggest a weight for this week's rep target that holds roughly the same
+// intensity as last time — so when reps drop the weight goes up, and vice versa.
+function suggestWeightFromLast(lastLog, targetReps) {
+  if (!lastLog || !lastLog.weight) return null;
+  const e1rm = estimate1RM(lastLog.weight, lastLog.reps || targetReps);
+  const raw = e1rm / (1 + targetReps / 30);
+  return Math.max(0, Math.round(raw / 5) * 5);
+}
+
+function applySuggestedWeight(exId, weight, sets, reps) {
+  weightLogs[`${exId}_${currentWeek}`] = { weight, sets, reps };
+  saveGame();
+  renderWorkout();
+  showToast(`✏️ Set ${weight}lb`);
+}
+
+// Builds the "last time + suggestion" panel shown inside each Iron exercise.
+function buildIronHistoryPanel(exId, data) {
+  const last = getLastLog(exId);
+  const targetReps = data.reps, targetSets = data.sets;
+  const hasAutoWeight = data.isMain && getE1RM(exId) > 0;
+  let inner = '';
+
+  if (last) {
+    inner += `<div class="hist-line">Last time · <strong>Wk ${last.week}</strong> · <strong>${last.weight}lb</strong> · ${last.sets || '?'}×${last.reps || '?'}</div>`;
+  } else {
+    inner += `<div class="hist-line">No previous log yet — today sets your baseline.</div>`;
+  }
+
+  if (hasAutoWeight) {
+    inner += `<div class="hist-suggest">Follow the 4-week plan below (auto-calculated from your e1RM).</div>`;
+  } else {
+    const sug = suggestWeightFromLast(last, targetReps);
+    if (last && sug != null) {
+      let applied = sug, dir, msg;
+      if (sug > last.weight) { dir = '↑'; msg = `Fewer reps this week (${targetReps}) — go heavier.`; }
+      else if (sug < last.weight) { dir = '↓'; msg = `More reps this week (${targetReps}) — lighter load, more volume.`; }
+      else { applied = last.weight + 5; dir = '↑'; msg = `Same rep target as last time — nudge up 5lb.`; }
+      inner += `<div class="hist-suggest">${dir} Suggested: <strong>${applied}lb</strong> for today's ${targetSets}×${targetReps}<span class="hist-note">${msg}</span></div>
+        <button class="action-btn iron-btn hist-apply" onclick="applySuggestedWeight('${exId}',${applied},${targetSets},${targetReps})">Use ${applied}lb</button>`;
+    } else {
+      inner += `<div class="hist-suggest">Pick a weight you can control for all ${targetSets} sets of ${targetReps}. It'll guide next time.</div>`;
+    }
+  }
+
+  return `<div class="hist-panel"><div class="hist-title">📊 Progress Tracker</div>${inner}</div>`;
+}
+
+// ===================================================
 // SCHEDULE GENERATION
 // ===================================================
 function getIronDayPattern(daysPerWeek) {
@@ -970,7 +1088,9 @@ function getIronDayPattern(daysPerWeek) {
 
 function generateSchedule(focus) {
   const baseBWDays = focusTemplates[focus] || focusTemplates.balanced;
-  const ironPattern = getIronDayPattern(trainingDays);
+  const ironPattern = (Array.isArray(ironDays) && ironDays.length === 7)
+    ? ironDays
+    : getIronDayPattern(trainingDays);
   let ironTemplateKey = trainingDays === 2 ? 'two_day_fullbody' : (ironSetup.sessionFocus || 'ppl');
   const ironTemplate = ironFocusTemplates[ironTemplateKey] || ironFocusTemplates.ppl;
   const ironSessions = Object.keys(ironTemplate.sessions);
@@ -1168,7 +1288,7 @@ function renderWorkout() {
   dayData.ids.forEach((exId, arrayIdx) => {
     const data = getExerciseData(exId, currentWeek);
     if (!data) return;
-    const isChecked = completedStats[currentDayIdx].has(exId);
+    const isChecked = getCompleted().has(exId);
 
     if (data.trackCat !== currentCategory) {
       currentCategory = data.trackCat;
@@ -1235,7 +1355,7 @@ function renderIronDay(dayData, container) {
     const data = getIronExerciseData(actualExId, currentWeek, isMainSlot);
     if (!data) return;
 
-    const isChecked = completedStats[currentDayIdx].has(actualExId);
+    const isChecked = getCompleted().has(actualExId);
     const currentMod = modifiers[`${actualExId}_${currentWeek}`] || 'Standard';
     const savedWeightEntry = weightLogs[`${actualExId}_${currentWeek}`];
     const savedWeight = savedWeightEntry ? savedWeightEntry.weight : (data.workingWeight || '');
@@ -1369,6 +1489,7 @@ function renderIronDay(dayData, container) {
           ${accActionRow}
           ${modifierUI}
           ${weightInputHTML}
+          ${buildIronHistoryPanel(actualExId, data)}
           ${warmupHTML}
           ${setsHTML}
           ${poHTML}
@@ -1406,8 +1527,7 @@ function toggleDetail(exId) {
 
 function toggleCheck(e, exId, cat, xp) {
   e.stopPropagation();
-  ensureCompletedStats();
-  const checkedSet = completedStats[currentDayIdx];
+  const checkedSet = getCompleted();
   if (checkedSet.has(exId)) {
     checkedSet.delete(exId);
     const chk = document.getElementById('chk-'+exId);
@@ -1461,8 +1581,9 @@ function swapExercise(dayIdx, exIdx, category) {
     nextId = pool[poolIdx];
     iterations++;
   }
-  if (completedStats[currentDayIdx] && completedStats[currentDayIdx].has(currentId)) {
-    completedStats[currentDayIdx].delete(currentId);
+  const completedSet = getCompleted();
+  if (completedSet.has(currentId)) {
+    completedSet.delete(currentId);
     const oldData = getExerciseData(currentId, currentWeek);
     if (oldData) removeXP(oldData.trackCat, oldData.xpReward);
   }
@@ -1495,8 +1616,9 @@ function swapIronAccessory(dayIdx, exIdx) {
     iterations++;
   }
 
-  if (completedStats[currentDayIdx] && completedStats[currentDayIdx].has(actualCurrentId)) {
-    completedStats[currentDayIdx].delete(actualCurrentId);
+  const completedSet2 = getCompleted();
+  if (completedSet2.has(actualCurrentId)) {
+    completedSet2.delete(actualCurrentId);
     const oldData = getIronExerciseData(actualCurrentId, currentWeek, false);
     if (oldData) removeXP('iron', oldData.xpReward);
   }
@@ -1533,11 +1655,17 @@ function logWeight(exId, weight, sets, reps) {
 }
 
 function checkBanner() {
-  ensureCompletedStats();
-  const totalToday = activeSchedule[currentDayIdx] ? activeSchedule[currentDayIdx].ids.length : 0;
-  const completedToday = completedStats[currentDayIdx].size;
+  const day = activeSchedule[currentDayIdx];
   const banner = document.getElementById('doneBanner');
-  if (banner) banner.style.display = (completedToday >= totalToday && totalToday > 0) ? 'block' : 'none';
+  if (!day) { if (banner) banner.style.display = 'none'; return; }
+  const set = getCompleted();
+  let done = 0;
+  day.ids.forEach(id => {
+    const actual = day.isIron ? (injurySwaps[id] || id) : id;
+    if (set.has(actual)) done++;
+  });
+  const total = day.ids.length;
+  if (banner) banner.style.display = (done >= total && total > 0) ? 'block' : 'none';
 }
 
 function selectDay(index) {
@@ -1624,9 +1752,46 @@ function showToast(msg) {
   setTimeout(() => el.classList.remove('show'), 2500);
 }
 
-function setMode(mode) { currentMode = mode; regenerateSchedule(); }
-function changeTrainingDays(days) { trainingDays = days; regenerateSchedule(); }
+function setMode(mode) {
+  currentMode = mode;
+  if (!Array.isArray(ironDays) || ironDays.length !== 7) ironDays = getIronDayPattern(trainingDays);
+  regenerateSchedule();
+}
+function changeTrainingDays(days) {
+  trainingDays = days;
+  // Reset to a sensible default spread for the new day count.
+  ironDays = getIronDayPattern(days);
+  regenerateSchedule();
+}
 function changeFocus(newFocus) { currentFocus = newFocus; regenerateSchedule(); }
+
+// Renders the Mon–Sun toggle chips so the user picks which days are Iron days.
+function renderIronDaysPicker() {
+  const wrap = document.getElementById('ironDaysPicker');
+  if (!wrap) return;
+  if (currentMode !== 'iron') { wrap.style.display = 'none'; return; }
+  if (!Array.isArray(ironDays) || ironDays.length !== 7) ironDays = getIronDayPattern(trainingDays);
+  wrap.style.display = 'flex';
+  const base = focusTemplates[currentFocus] || focusTemplates.balanced;
+  wrap.innerHTML = `<span class="iron-days-label">Iron days:</span>` + base.map((d, i) =>
+    `<button class="iron-day-chip ${ironDays[i] ? 'on' : ''}" title="${d.day}" onclick="toggleIronDay(${i})">${d.day.charAt(0)}</button>`
+  ).join('');
+}
+
+// Toggle a single day between Iron and bodyweight, keeping the current day selected.
+function toggleIronDay(i) {
+  if (!Array.isArray(ironDays) || ironDays.length !== 7) ironDays = getIronDayPattern(trainingDays);
+  ironDays[i] = !ironDays[i];
+  const count = ironDays.filter(Boolean).length;
+  // Keep trainingDays (which picks the Iron template) in sync with the selection.
+  trainingDays = Math.min(5, Math.max(1, count));
+  const ds = document.getElementById('daysSelect');
+  if (ds && count >= 2 && count <= 5) ds.value = String(count);
+  activeSchedule = generateSchedule(currentFocus);
+  if (currentDayIdx > 6) currentDayIdx = 0;
+  saveGame();
+  refreshUI();
+}
 
 function changeWeek(dir) {
   const newWeek = currentWeek + dir;
@@ -1651,13 +1816,14 @@ function refreshUI() {
   if (pi) pi.classList.toggle('active', currentMode === 'iron');
   if (ds) ds.value = String(trainingDays);
   if (fs) fs.value = currentFocus;
-  updateStatUI(); renderSchedule(); renderWorkout(); checkBanner();
+  updateStatUI(); renderIronDaysPicker(); renderSchedule(); renderWorkout(); checkBanner();
 }
 
 function boot() {
-  // FIX: always initialize completedStats before anything else
+  // Ensure the current week+day completion set exists before anything reads it.
   ensureCompletedStats();
   if (!loadGame()) {
+    ironDays = getIronDayPattern(trainingDays);
     activeSchedule = generateSchedule(currentFocus);
     saveGame();
   }
