@@ -179,6 +179,27 @@
   .action-btn.iron-btn { background: var(--iron-bg); color: var(--iron); }
   .action-btn.iron-btn:hover { background: #f5ddd8; }
 
+  /* Iron swap sheet + equipment */
+  .swap-scope { display: flex; gap: 6px; margin-bottom: 12px; }
+  .swap-scope button { flex: 1; padding: 9px 6px; border: 1.5px solid #e0d9ce; background: #fdfaf5; border-radius: 10px; font-family: inherit; font-size: 0.76rem; font-weight: 700; color: var(--ink-soft); cursor: pointer; }
+  .swap-scope button.active { border-color: var(--iron); background: var(--iron-bg); color: var(--iron); }
+  .swap-filter { display: flex; align-items: center; gap: 8px; font-size: 0.8rem; color: var(--ink-soft); margin-bottom: 12px; cursor: pointer; }
+  .swap-filter input { accent-color: var(--iron); }
+  .swap-opt { width: 100%; display: flex; align-items: center; justify-content: space-between; gap: 10px; text-align: left; padding: 11px 12px; margin-bottom: 8px; border: 1.5px solid #e8e1d4; background: #fff; border-radius: 12px; font-family: inherit; color: var(--ink); cursor: pointer; }
+  .swap-opt:hover:not(:disabled) { border-color: var(--iron); background: var(--iron-bg); }
+  .swap-opt.current { border-color: var(--iron); background: var(--iron-bg); }
+  .swap-opt:disabled { opacity: 0.55; cursor: not-allowed; }
+  .swap-opt-name { display: block; font-weight: 700; font-size: 0.9rem; }
+  .swap-opt-sub { display: block; font-size: 0.72rem; color: var(--ink-faint); margin-top: 2px; }
+  .swap-opt-state { font-size: 0.7rem; font-weight: 700; color: var(--iron); text-align: right; flex-shrink: 0; max-width: 110px; }
+  .swap-chip { background: var(--iron-bg); color: var(--iron); }
+  .swap-chip.warn { background: #fff4d6; color: #8a6100; }
+  .eq-grid { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; margin-bottom: 6px; }
+  .eq-check { display: flex; align-items: center; gap: 8px; padding: 9px 10px; border: 1.5px solid #e0d9ce; border-radius: 10px; background: #fdfaf5; font-size: 0.78rem; font-weight: 600; cursor: pointer; }
+  .eq-check input { accent-color: var(--iron); }
+  .setup-details { margin: 6px 0 4px; }
+  .setup-details summary { font-size: 0.78rem; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em; color: var(--ink-soft); cursor: pointer; padding: 6px 0; }
+
   /* TIMER */
   .timer-wrap { display: flex; align-items: center; gap: 12px; background: #f8f4ee; border-radius: 14px; padding: 12px 16px; margin-top: 12px; }
   .timer-svg-wrap { position: relative; flex-shrink: 0; }
@@ -330,6 +351,20 @@
   </div>
 </div>
 
+<!-- IRON SWAP SHEET -->
+<div class="modal-overlay" id="swapModal" onclick="closeSwapIfOutside(event)">
+  <div class="modal-sheet">
+    <div class="modal-handle"></div>
+    <h2 class="modal-title" id="swapTitle">🔄 Swap Lift</h2>
+    <p class="modal-subtitle" id="swapSubtitle"></p>
+    <div class="swap-scope" id="swapScope"></div>
+    <label class="swap-filter"><input type="checkbox" id="swapFilter" checked onchange="toggleSwapFilter(this.checked)"> Only show lifts I have the equipment for</label>
+    <div id="swapList"></div>
+    <button class="modal-btn" style="background:#f0ebe0;color:var(--ink);margin-top:8px;" onclick="closeIronSwap(); openIronSetup();">⚙️ Edit my equipment</button>
+    <button class="modal-btn" style="background:#f0ebe0;color:var(--ink);margin-top:8px;" onclick="closeIronSwap()">Close</button>
+  </div>
+</div>
+
 <!-- TOAST -->
 <div class="toast" id="toast"></div>
 
@@ -357,8 +392,12 @@ let ironSetup = {
   deadliftE1RM: 0,
   sumoE1RM: 0,
   ohpE1RM: 0,
-  sessionFocus: 'ppl' // push-pull-legs, upper-lower, full-body, strength
+  sessionFocus: 'ppl', // push-pull-legs, upper-lower, full-body, strength
+  equipment: { barbell:true, rack:true, bench:true, incline:true, dumbbells:true, bands:true },
+  variantE1RM: {} // optional own e1RM for lift variants, e.g. { squat_front: 225 }
 };
+// Iron swaps: { slotId: { "<fromWeek>": exId } } — a swap holds from that week until the next entry
+let ironSwaps = {};
 let weightLogs = {}; // { "liftKey_weekNum": { weight, reps, sets } }
 let ironDayOverrides = {}; // { dayIdx: true|false } — per-day iron override
 const timers = {};
@@ -384,7 +423,8 @@ function saveGame() {
     currentWeek, currentDayIdx, currentFocus, currentMode, trainingDays,
     playerStats, userOverrides, activeSchedule, ironSetup, weightLogs,
     completedStatsByWeek: serializedAllWeeks, setCompletions, warmupCompletions,
-    ironDayOverrides: ironDayOverrides || {}
+    ironDayOverrides: ironDayOverrides || {},
+    ironSwaps: ironSwaps || {}
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
 }
@@ -408,6 +448,8 @@ function loadGame() {
       setCompletions = data.setCompletions || {};
       warmupCompletions = data.warmupCompletions || {};
       ironDayOverrides = data.ironDayOverrides || {};
+      ironSwaps = data.ironSwaps || {};
+      normalizeIronSetup();
       // Load completedStatsByWeek (new format)
       completedStatsByWeek = data.completedStatsByWeek || {};
       // Restore this week's completedStats
@@ -716,14 +758,14 @@ const db = {
 // ===================================================
 const ironDB = {
   squat: {
-    name: 'Back Squat', cat: 'iron', theme: 'theme-iron',
+    name: 'Back Squat (High Bar)', cat: 'iron', theme: 'theme-iron',
     warmup: [
       { text: '<strong>Empty bar × 10</strong> — groove the pattern, focus on depth and bracing' },
       { text: '<strong>50% × 5</strong> — moderate speed, feel the weight' },
       { text: '<strong>70% × 3</strong> — steady, controlled' },
       { text: '<strong>85% × 1–2</strong> — prime the CNS, then into working sets' }
     ],
-    desc: 'Bar on upper traps or low bar position. Feet shoulder-width, toes slightly out. Brace hard, chest up, sit between heels. Drive knees out as you ascend. Lock out fully at top.',
+    desc: 'Bar on top of the upper traps (high bar). Feet shoulder-width, toes slightly out. Brace hard, chest up, sit between heels. Drive knees out as you ascend. Lock out fully at top.',
     cues: ['Brace like you\'re getting punched', 'Knees track over toes', 'Drive the floor away', 'Big chest at the bottom']
   },
   bench: {
@@ -882,6 +924,243 @@ const ironDB = {
   }
 };
 
+// ===================================================
+// IRON ALTERNATES, FAMILIES & EQUIPMENT
+// ===================================================
+const EQUIPMENT = {
+  barbell:   { label: 'Barbell + plates',        short: 'Barbell' },
+  rack:      { label: 'Squat rack / safeties',   short: 'Rack' },
+  bench:     { label: 'Flat bench',              short: 'Bench' },
+  incline:   { label: 'Bench that inclines',     short: 'Incline' },
+  dumbbells: { label: 'Dumbbells (up to 20 lb)', short: 'DBs' },
+  bands:     { label: 'Resistance bands',        short: 'Bands' }
+};
+
+// Barbell warm-up ramp shared by the barbell variants (percentages are filled in at render time)
+const rampWarmup = cue => [
+  { text: `<strong>Empty bar × 10</strong> — ${cue}` },
+  { text: '<strong>50% × 5</strong> — moderate speed, feel the weight' },
+  { text: '<strong>70% × 3</strong> — steady, controlled' },
+  { text: '<strong>85% × 1–2</strong> — prime the CNS, then into working sets' }
+];
+const mk = (name, desc, cues, extra) =>
+  Object.assign({ name, cat: 'iron', theme: 'theme-iron', warmup: [], desc, cues }, extra);
+
+// Main-lift variants. They share the parent lift's e1RM × a conservative factor unless you
+// enter your own number in Iron Setup.
+Object.assign(ironDB, {
+  squat_low: mk('Back Squat (Low Bar)',
+    'Bar sits on the rear delts, below the bony part of your upper back (not on top of the traps). Slightly wider stance, more hip hinge, more forward torso lean. Sit back and down, then drive the hips up. Most people can move a little more weight than high bar.',
+    ['Bar sits below the traps', 'Hips back first', 'Elbows back, wrists straight', 'Chest and hips rise together'],
+    { warmup: rampWarmup('find the bar shelf, sit back'), main: true, e1rmBase: 'squat', e1rmFactor: 1.0, equip: ['barbell', 'rack'] }),
+  squat_front: mk('Front Squat',
+    'Bar rests on the front delts with elbows high (clean grip or crossed arms). Stay upright, let the knees travel forward, and keep the elbows up so the bar does not roll. Quad-heavy; expect to use roughly 80% of your back squat.',
+    ['Elbows up, always', 'Stay tall', 'Knees track over toes', 'Brace before you descend'],
+    { warmup: rampWarmup('elbows high, stay upright'), main: true, e1rmBase: 'squat', e1rmFactor: 0.8, equip: ['barbell', 'rack'] }),
+  squat_pause: mk('Pause Squat',
+    'High-bar back squat with a 2–3 second pause at the bottom. Stay tight (do not relax into the hole), then drive up. Builds strength out of the bottom and bracing. Use roughly 85% of your regular squat.',
+    ['Stay tight in the pause', 'Chest up at the bottom', 'Drive out of the hole'],
+    { warmup: rampWarmup('own the bottom position'), main: true, e1rmBase: 'squat', e1rmFactor: 0.85, equip: ['barbell', 'rack'] }),
+  rdl: mk('Romanian Deadlift (Barbell)',
+    'Start standing with the bar at your hips. Push the hips back with soft knees and slide the bar down your thighs until your hamstrings are stretched (about mid-shin). Drive the hips forward to stand. The bar stays against your legs and your back stays flat.',
+    ['Hips back, not down', 'Bar drags along the legs', 'Soft knees, constant angle', 'Stop when hamstrings are loaded'],
+    { warmup: rampWarmup('groove the hip hinge'), main: true, e1rmBase: 'deadlift', e1rmFactor: 0.65, equip: ['barbell'] }),
+  rack_pull: mk('Rack Pull',
+    'Set the safety pins so the bar sits just below the knee. Deadlift setup: lats tight, slack out of the bar, push the floor away and lock out the hips. Overloads the top half of the pull and is a good deadlift alternate when floor pulls are beating you up.',
+    ['Slack out of the bar', 'Lats tight', 'Hips and shoulders rise together', 'Squeeze glutes at lockout'],
+    { warmup: rampWarmup('set the lats, push the floor away'), main: true, e1rmBase: 'deadlift', e1rmFactor: 1.0, equip: ['barbell', 'rack'] }),
+  bench_close: mk('Close-Grip Bench Press',
+    'Hands about shoulder-width (a touch narrower than regular bench), elbows tucked closer to the ribs. Same setup as bench: arch, shoulder blades back, leg drive. More triceps, a little less chest. Use roughly 90% of your bench.',
+    ['Elbows tucked', 'Touch low on the chest', 'Wrists stacked over elbows', 'Leg drive'],
+    { warmup: rampWarmup('touch the sternum, elbows tucked'), main: true, e1rmBase: 'bench', e1rmFactor: 0.9, equip: ['barbell', 'rack', 'bench'] }),
+  bench_pause: mk('Pause Bench Press',
+    'Regular bench press, but hold the bar motionless on your chest for 1–2 seconds before pressing. No bounce. Builds strength off the chest and keeps reps honest. Use roughly 90% of your bench.',
+    ['Stay tight in the pause', 'No sinking into the chest', 'Press on command'],
+    { warmup: rampWarmup('touch and pause'), main: true, e1rmBase: 'bench', e1rmFactor: 0.9, equip: ['barbell', 'rack', 'bench'] }),
+  floor_press: mk('Barbell Floor Press',
+    'Lie on the floor inside the rack with the bar set at the pins (or unrack from the safeties). Lower until your upper arms rest on the floor, pause, then press. No leg drive and a shorter range, which makes it a great no-bench option. Use roughly 85% of your bench.',
+    ['Elbows at 45°', 'Pause with triceps on the floor', 'Lock out fully'],
+    { warmup: rampWarmup('set the pins, find the bar path'), main: true, e1rmBase: 'bench', e1rmFactor: 0.85, equip: ['barbell', 'rack'] }),
+  push_press: mk('Push Press',
+    'Set up like an overhead press. Dip a few inches at the knees with an upright torso, then drive through the legs and press as the legs extend. Lock out overhead, lower to the shoulders, reset. Lets you handle roughly 10% more than a strict press.',
+    ['Dip straight down', 'Legs drive, arms finish', 'Head through at lockout', 'Reset on the shoulders'],
+    { warmup: rampWarmup('quick dip and drive'), main: true, e1rmBase: 'ohp', e1rmFactor: 1.1, equip: ['barbell', 'rack'] })
+});
+
+// Accessory alternates
+Object.assign(ironDB, {
+  bb_row: mk('Barbell Bent-Over Row',
+    'Hinge to about 45° with a flat back, bar hanging below the knees. Row the bar to your lower ribs, squeeze the shoulder blades, lower under control. Keep the torso still.',
+    ['Flat back', 'Pull to lower ribs', 'No body English'],
+    { warmup: [{ text: '<strong>Empty bar × 10</strong> — set the hinge position' }], equip: ['barbell'] }),
+  band_row: mk('Band Row',
+    'Anchor the band at chest height (door or rack upright). Step back for tension and row to your ribs, squeezing the shoulder blades. Return slowly. Seated or standing.',
+    ['Lead with elbows', 'Squeeze shoulder blades', 'Slow return'], { equip: ['bands'] }),
+  db_reverse_lunge: mk('DB Reverse Lunge',
+    'Dumbbells at your sides. Step one foot back and lower the back knee toward the floor, front shin vertical. Drive through the front heel to stand. All reps one side, then switch.',
+    ['Front shin vertical', 'Drive through the front heel', 'Upright torso'],
+    { warmup: [{ text: '<strong>Bodyweight × 8 / side</strong> — find your balance' }], equip: ['dumbbells'] }),
+  bb_hip_thrust: mk('Barbell Hip Thrust',
+    'Upper back on the bench, bar over the hips (use a pad). Feet flat with shins vertical at the top. Drive the hips up, squeeze the glutes, keep ribs down. Lower with control.',
+    ['Chin tucked', 'Shins vertical at top', 'Squeeze 1s at the top'],
+    { warmup: [{ text: '<strong>Bodyweight × 10</strong> — activate glutes before loading' }], equip: ['barbell', 'bench'] }),
+  band_glute_bridge: mk('Banded Glute Bridge',
+    'Band just above the knees. Lie on your back, feet flat, and push the knees out against the band. Drive the hips up, squeeze for 2 seconds, lower slowly. Add a second band across the hips for more load.',
+    ['Knees push out', 'Squeeze 2s at the top', 'Ribs down'], { equip: ['bands'] }),
+  bb_curl: mk('Barbell Curl',
+    'Shoulder-width underhand grip. Elbows pinned to the sides, curl to the chest without swinging, lower all the way down.',
+    ['Elbows pinned', 'No swinging', 'Full range of motion'], { equip: ['barbell'] }),
+  band_curl: mk('Band Curl',
+    'Stand on the band, hold the ends underhand. Elbows pinned, curl up and squeeze, lower slowly. Tension is highest at the top, so pause there.',
+    ['Elbows pinned', 'Pause at the top', 'Slow negative'], { equip: ['bands'] }),
+  band_pushdown: mk('Band Triceps Pushdown',
+    'Anchor the band overhead (door or rack). Elbows pinned to your sides, push the hands down until the arms are straight, squeeze, and return slowly.',
+    ['Elbows pinned', 'Full lockout', 'Slow return'], { equip: ['bands'] }),
+  bb_skullcrusher: mk('Barbell Skullcrusher',
+    'Lie on the bench holding a light bar over the chest. Bend only at the elbows to lower toward the forehead, then extend. Upper arms stay still. Start light.',
+    ['Upper arms stay still', 'Lower to forehead', 'Start light'], { equip: ['barbell', 'bench'] }),
+  band_lateral: mk('Band Lateral Raise',
+    'Stand on the band and hold the ends. Raise the arms out to shoulder height, leading with the elbows, then lower slowly.',
+    ['Lead with elbows', 'Shoulder height only', 'Slow negative'], { equip: ['bands'] }),
+  db_rear_fly: mk('DB Rear Delt Fly',
+    'Hinge forward with a flat back (or rest your chest on an incline bench). Raise the dumbbells out to the sides with a slight elbow bend, squeeze the rear delts, lower slowly.',
+    ['Slight elbow bend', 'Squeeze at the top', 'No swinging'], { equip: ['dumbbells'] }),
+  db_bench: mk('DB Bench Press',
+    'Lie on the bench with dumbbells at the chest. Press up and slightly in, lower under control with elbows about 45–60°. With 20 lb dumbbells, use higher reps, a slow 3-second lowering, or pauses to make it hard enough.',
+    ['Slow negative', 'Elbows 45–60°', 'Full stretch at the bottom'],
+    { warmup: [{ text: '<strong>Light × 10</strong> — feel the chest stretch' }], equip: ['dumbbells', 'bench'] }),
+  band_chest_fly: mk('Band Chest Fly',
+    'Anchor the band behind you at chest height. With a slight elbow bend, sweep the hands together in front of the chest, squeeze, and return slowly.',
+    ['Slight elbow bend', 'Squeeze at the middle', 'Slow return'], { equip: ['bands'] })
+});
+
+// Bodyweight fallbacks, so every movement still has an option when the gear is turned off
+Object.assign(ironDB, {
+  bw_pushup: mk('Push-Up',
+    'Hands just outside shoulder-width, body in one line. Lower the chest to the floor, elbows at about 45°, then press. Slow the lowering to 3 seconds to make it harder.',
+    ['Body in one line', 'Chest to floor', 'Elbows 45°'], { equip: [] }),
+  bw_pike_pushup: mk('Pike Push-Up',
+    'Hips high in a V. Lower the top of your head toward the floor between your hands, then press back up. Elevate the feet on a chair to make it harder.',
+    ['Hips high', 'Head between hands', 'Press tall'], { equip: [] }),
+  bw_squat_tempo: mk('Tempo Bodyweight Squat',
+    '3 seconds down, 1 second pause at the bottom, then up fast. Keep the chest up and drive the knees out.',
+    ['3s down', 'Pause at the bottom', 'Knees out'], { equip: [] }),
+  bw_single_leg_rdl: mk('Single-Leg RDL (Bodyweight)',
+    'Hinge at the hips while one leg extends straight back, torso and back leg moving as one lever. Reach toward the floor, then drive the hips forward to stand. Hold a wall or chair for balance if needed.',
+    ['Hips square', 'Soft standing knee', 'Back leg in line with torso'], { equip: [] }),
+  bw_split_squat: mk('Rear-Foot-Elevated Split Squat (Bodyweight)',
+    'Back foot on a couch or chair. Front foot far enough forward that the shin stays vertical. Lower the back knee toward the floor, then drive through the front heel. All reps one side, then switch.',
+    ['Vertical torso', 'Front heel drives', 'Full depth'], { equip: [] }),
+  bw_single_leg_bridge: mk('Single-Leg Glute Bridge',
+    'On your back, one foot flat and the other leg extended. Drive the hips up through the planted heel, squeeze at the top, and lower slowly. Hips stay level.',
+    ['Hips level', 'Squeeze 2s at top', 'Drive through the heel'], { equip: [] }),
+  bw_table_row: mk('Table Row',
+    'Lie under a sturdy table and grip the edge. Pull your chest to the table keeping the body in one line. Bend the knees to make it easier, straighten the legs to make it harder.',
+    ['Body in one line', 'Chest to the table', 'Squeeze shoulder blades'], { equip: [] })
+});
+
+// Equipment each existing exercise needs, and which are main lifts (e1RM-driven progression)
+const ironMeta = {
+  squat:           { main: true, equip: ['barbell', 'rack'] },
+  bench:           { main: true, equip: ['barbell', 'rack', 'bench'] },
+  deadlift:        { main: true, equip: ['barbell'] },
+  sumo:            { main: true, equip: ['barbell'] },
+  ohp:             { main: true, equip: ['barbell', 'rack'] },
+  db_row:          { equip: ['dumbbells', 'bench'] },
+  db_curl:         { equip: ['dumbbells'] },
+  db_lateral:      { equip: ['dumbbells'] },
+  db_rfe_split:    { equip: ['dumbbells', 'bench'] },
+  db_rdl:          { equip: ['dumbbells'] },
+  db_goblet:       { equip: ['dumbbells'] },
+  db_incline:      { equip: ['dumbbells', 'bench', 'incline'] },
+  db_tricep_ext:   { equip: ['dumbbells'] },
+  db_chest_fly:    { equip: ['dumbbells', 'bench'] },
+  db_shoulder_press: { equip: ['dumbbells'] },
+  db_hammer_curl:  { equip: ['dumbbells'] },
+  db_hip_thrust:   { equip: ['dumbbells', 'bench'] },
+  band_pull_apart: { equip: ['bands'] },
+  band_face_pull:  { equip: ['bands'] },
+  band_hip_hinge:  { equip: ['bands'] },
+  db_step_up:      { equip: ['dumbbells', 'bench'] },
+  db_chest_row:    { equip: ['dumbbells', 'bench', 'incline'] }
+};
+Object.keys(ironMeta).forEach(k => Object.assign(ironDB[k], ironMeta[k]));
+
+// Movement families: every exercise can be swapped for any other member (order = suggested preference)
+const ironFamilies = {
+  squat:      ['squat', 'squat_low', 'squat_front', 'squat_pause', 'db_goblet', 'bw_squat_tempo'],
+  hinge:      ['deadlift', 'sumo', 'rdl', 'rack_pull', 'db_rdl', 'band_hip_hinge', 'bw_single_leg_rdl'],
+  hpress:     ['bench', 'bench_close', 'bench_pause', 'floor_press', 'db_bench', 'db_incline', 'bw_pushup'],
+  vpress:     ['ohp', 'push_press', 'db_shoulder_press', 'bw_pike_pushup'],
+  row:        ['db_row', 'db_chest_row', 'bb_row', 'band_row', 'bw_table_row'],
+  single_leg: ['db_rfe_split', 'db_step_up', 'db_reverse_lunge', 'bw_split_squat'],
+  glute:      ['db_hip_thrust', 'bb_hip_thrust', 'band_glute_bridge', 'bw_single_leg_bridge'],
+  curl:       ['db_curl', 'db_hammer_curl', 'bb_curl', 'band_curl'],
+  tricep:     ['db_tricep_ext', 'band_pushdown', 'bb_skullcrusher'],
+  lateral:    ['db_lateral', 'band_lateral'],
+  rear_delt:  ['band_face_pull', 'band_pull_apart', 'db_rear_fly'],
+  fly:        ['db_chest_fly', 'band_chest_fly']
+};
+const ironFamilyOf = {};
+Object.keys(ironFamilies).forEach(f => ironFamilies[f].forEach(id => { ironFamilyOf[id] = f; }));
+
+function ironIsMain(id) { return !!(ironDB[id] && ironDB[id].main); }
+function ironMainKeys() { return Object.keys(ironDB).filter(ironIsMain); }
+function ironEquipOn(key) { const eq = ironSetup.equipment; return !eq || eq[key] !== false; }
+function ironMissingEquip(id) { const d = ironDB[id]; return d ? (d.equip || []).filter(k => !ironEquipOn(k)) : []; }
+function ironHasEquip(id) { return ironMissingEquip(id).length === 0; }
+function ironEquipLabels(keys) { return keys.map(k => (EQUIPMENT[k] || {}).short || k).join(' + '); }
+function ironEquipSummary() {
+  const on = Object.keys(EQUIPMENT).filter(k => k !== 'incline' && ironEquipOn(k)).map(k => EQUIPMENT[k].short);
+  return on.length ? on.join(' · ') : 'Bodyweight only';
+}
+
+function normalizeIronSetup() {
+  const defaults = { barbell: true, rack: true, bench: true, incline: true, dumbbells: true, bands: true };
+  ironSetup.equipment = Object.assign(defaults, ironSetup.equipment || {});
+  ironSetup.variantE1RM = ironSetup.variantE1RM || {};
+}
+
+// Which exercise is in this slot for a given week? Latest swap at or before that week wins.
+function resolveIronSlot(slot, weekNum) {
+  const hist = ironSwaps[slot];
+  if (!hist) return slot;
+  let best = -1, id = slot;
+  Object.keys(hist).forEach(k => {
+    const w = parseInt(k, 10);
+    if (w <= weekNum && w > best) { best = w; id = hist[k]; }
+  });
+  return id;
+}
+
+// Closest available alternate in the same family, preferring the same tier (main vs accessory)
+function ironPickAvailable(id, avoid) {
+  const fam = ironFamilies[ironFamilyOf[id]] || [];
+  const wantMain = ironIsMain(id);
+  const cands = fam.filter(x => x !== id && !avoid.has(x) && ironHasEquip(x));
+  return cands.find(x => ironIsMain(x) === wantMain) || cands[0] || null;
+}
+
+// Resolve a day's slots into the exercises actually shown: user swaps first, then an
+// automatic substitute if the chosen lift needs gear that is turned off (or would duplicate another).
+function resolveIronDay(dayData, weekNum) {
+  const slots = dayData.ids;
+  const wanted = slots.map(s => resolveIronSlot(s, weekNum));
+  const chosen = [];
+  return slots.map((slot, i) => {
+    let id = wanted[i], auto = false, reason = '';
+    const avoid = new Set([...chosen, ...wanted.slice(i + 1)]);
+    const missing = ironMissingEquip(id);
+    if (missing.length || avoid.has(id)) {
+      const alt = ironPickAvailable(id, avoid);
+      if (alt) { id = alt; auto = true; reason = missing.length ? 'needs ' + ironEquipLabels(missing) : 'already in this session'; }
+      else if (missing.length) { reason = 'needs ' + ironEquipLabels(missing); }
+    }
+    chosen.push(id);
+    return { slot, id, wanted: wanted[i], swapped: wanted[i] !== slot, auto, reason, blocked: !auto && !!reason };
+  });
+}
+
 // IRON FOCUS TEMPLATES
 const ironFocusTemplates = {
   ppl: { // Push Pull Legs
@@ -919,7 +1198,19 @@ const ironFocusTemplates = {
 // PROGRESSIVE OVERLOAD ENGINE
 function getE1RM(liftKey) {
   const map = { squat:'squatE1RM', bench:'benchE1RM', deadlift:'deadliftE1RM', sumo:'sumoE1RM', ohp:'ohpE1RM' };
-  return ironSetup[map[liftKey]] || 0;
+  if (map[liftKey]) return ironSetup[map[liftKey]] || 0;
+  // Variant (front squat, floor press, ...): your own number if entered, else parent lift × factor
+  const own = (ironSetup.variantE1RM || {})[liftKey];
+  if (own > 0) return own;
+  return ironDerivedE1RM(liftKey);
+}
+
+// Estimate for a variant from its parent lift (ignores any number you entered yourself)
+function ironDerivedE1RM(liftKey) {
+  const d = ironDB[liftKey];
+  if (!d || !d.e1rmBase) return 0;
+  const parent = getE1RM(d.e1rmBase);
+  return parent ? Math.round(parent * (d.e1rmFactor || 1) / 5) * 5 : 0;
 }
 
 // Get the effective e1RM for a lift, potentially bumped up by logged weights
@@ -1141,8 +1432,7 @@ function getIronExerciseData(exId, weekNum) {
   const lift = ironDB[exId];
   if (!lift) return null;
 
-  const mainLifts = ['squat','bench','deadlift','sumo','ohp'];
-  const isMain = mainLifts.includes(exId);
+  const isMain = ironIsMain(exId);
 
   let workingWeight = null, targetSets = 3, targetReps = 8;
   let poData = null;
@@ -1267,8 +1557,7 @@ function checkForE1RMBump() {
   const cycleWeek = ((currentWeek - 1) % 4) + 1;
   if (cycleWeek !== 1 || currentWeek === 1) return '';
   const prevCycleWeek3 = currentWeek - 2; // Week 3 of the previous cycle
-  const mainLifts = ['squat', 'bench', 'deadlift', 'sumo', 'ohp'];
-  const bumps = mainLifts.filter(lift => {
+  const bumps = ironMainKeys().filter(lift => {
     const logKey = `${lift}_${prevCycleWeek3}`;
     const log = weightLogs[logKey];
     if (!log || !log.weight || !log.reps) return false;
@@ -1277,7 +1566,7 @@ function checkForE1RMBump() {
   });
   if (bumps.length === 0) return '';
   return `<div style="background:#e8f4e8;border:1px solid #a5d6a7;border-radius:10px;padding:10px 14px;margin-bottom:12px;font-size:0.82rem;">
-    <strong style="color:#2e7d32;">💪 New PRs detected!</strong> Your logged weights suggest you can update your e1RM for: <strong>${bumps.join(', ')}</strong>.
+    <strong style="color:#2e7d32;">💪 New PRs detected!</strong> Your logged weights suggest you can update your e1RM for: <strong>${bumps.map(l => ironDB[l].name).join(', ')}</strong>.
     <button onclick="openIronSetup()" style="background:#2e7d32;color:#fff;border:none;padding:4px 10px;border-radius:6px;font-size:0.75rem;font-weight:700;cursor:pointer;margin-left:8px;">Update</button>
   </div>`;
 }
@@ -1293,7 +1582,7 @@ function renderIronDay(dayData, container) {
       <div class="iron-day-icon">🏋️</div>
       <div class="iron-day-info">
         <h3>${dayData.focus}</h3>
-        <p>${ironTemplate.name} · ${cycleLabel} · 45lb bar + up to 20lb DBs + bands</p>
+        <p>${ironTemplate.name} · ${cycleLabel} · ${ironEquipSummary()}</p>
       </div>
       <button class="iron-setup-btn" onclick="openIronSetup()">⚙️ Setup</button>
     </div>`;
@@ -1303,11 +1592,12 @@ function renderIronDay(dayData, container) {
   if (!warmupCompletions[warmupKey]) warmupCompletions[warmupKey] = [false,false,false,false];
   container.innerHTML += buildGeneralWarmup(warmupKey);
 
-  // Lift sections
-  const mainLifts = ['squat','bench','deadlift','sumo','ohp'];
+  // Lift sections — slots resolve to the swapped / equipment-appropriate lift for this week
   let lastTitle = '';
+  const resolvedDay = resolveIronDay(dayData, currentWeek);
 
-  dayData.ids.forEach((exId, arrayIdx) => {
+  resolvedDay.forEach((res, arrayIdx) => {
+    const exId = res.id;
     const data = getIronExerciseData(exId, currentWeek);
     if (!data) return;
     const isChecked = completedStats[currentDayIdx].has(exId);
@@ -1333,8 +1623,8 @@ function renderIronDay(dayData, container) {
     if (data.warmup && data.warmup.length > 0) {
       const warmupSteps = data.warmup.map((w, wi) => {
         let stepText = w.text;
-        if (data.isMain && data.workingWeight && wi < data.warmup.length - 1) {
-          const pcts = [0, 0.5, 0.7, 0.85];
+        const pcts = [0, 0.5, 0.7, 0.85];
+        if (data.isMain && data.workingWeight && wi < pcts.length) {
           const pctWeight = Math.round((data.workingWeight * pcts[wi] / 5)) * 5;
           if (pctWeight > 0) stepText = stepText.replace(/50%|70%|85%/,
             m => `${m} ≈ <strong>${pctWeight}lb</strong>`);
@@ -1408,6 +1698,9 @@ function renderIronDay(dayData, container) {
             <div class="exercise-meta">
               <span class="meta-tag iron-tag">${data.meta}</span>
               <span class="meta-tag xp-tag">+${data.xpReward} XP</span>
+              ${res.swapped && !res.auto ? `<span class="meta-tag swap-chip">↔ Swapped</span>` : ''}
+              ${res.auto ? `<span class="meta-tag swap-chip warn" title="${ironDB[res.wanted].name} ${res.reason}">⚠️ Auto: ${res.reason}</span>` : ''}
+              ${res.blocked ? `<span class="meta-tag swap-chip warn">⚠️ ${res.reason} — no alternate</span>` : ''}
             </div>
           </div>
           <button class="expand-btn" id="btn-${exId}">
@@ -1415,6 +1708,9 @@ function renderIronDay(dayData, container) {
           </button>
         </div>
         <div class="card-detail" id="detail-${exId}">
+          <div class="action-row" style="margin-top:0;margin-bottom:10px;">
+            <button class="action-btn iron-btn" onclick="openIronSwap(${currentDayIdx},${arrayIdx})">🔄 Swap Lift${ironFamilies[ironFamilyOf[res.slot]] ? ' (' + (ironFamilies[ironFamilyOf[res.slot]].length - 1) + ' alternates)' : ''}</button>
+          </div>
           <p class="detail-desc">${data.desc}</p>
           ${cuesHTML}
           ${warmupHTML}
@@ -1586,8 +1882,11 @@ function logWeight(exId, weight, sets, reps) {
 }
 
 function checkBanner() {
-  const totalToday = activeSchedule[currentDayIdx].ids.length;
-  const completedToday = completedStats[currentDayIdx].size;
+  // Count only the lifts actually shown today (swaps / equipment can change which ones those are)
+  const day = activeSchedule[currentDayIdx];
+  const shownIds = day.isIron ? resolveIronDay(day, currentWeek).map(r => r.id) : day.ids;
+  const totalToday = shownIds.length;
+  const completedToday = shownIds.filter(id => completedStats[currentDayIdx].has(id)).length;
   document.getElementById('doneBanner').style.display = (completedToday === totalToday && totalToday > 0) ? 'block' : 'none';
 }
 
@@ -1745,6 +2044,115 @@ function swapExercise(dayIdx, exIdx, category) {
 }
 
 // ===================================================
+// IRON SWAP SHEET
+// ===================================================
+let swapCtx = null; // { dayIdx, arrayIdx, slot, scope: 'week' | 'onward' }
+let swapFilterOn = true; // hide lifts that need equipment you've turned off
+
+function openIronSwap(dayIdx, arrayIdx) {
+  const day = activeSchedule[dayIdx];
+  const slot = day.ids[arrayIdx];
+  swapCtx = { dayIdx, arrayIdx, slot, scope: 'onward' };
+  document.getElementById('swapFilter').checked = swapFilterOn;
+  renderIronSwapSheet();
+  document.getElementById('swapModal').classList.add('open');
+}
+
+function closeIronSwap() {
+  document.getElementById('swapModal').classList.remove('open');
+  swapCtx = null;
+}
+
+function closeSwapIfOutside(e) {
+  if (e.target === document.getElementById('swapModal')) closeIronSwap();
+}
+
+function setSwapScope(scope) {
+  if (!swapCtx) return;
+  swapCtx.scope = scope;
+  renderIronSwapSheet();
+}
+
+function toggleSwapFilter(on) {
+  swapFilterOn = on;
+  renderIronSwapSheet();
+}
+
+function renderIronSwapSheet() {
+  if (!swapCtx) return;
+  const day = activeSchedule[swapCtx.dayIdx];
+  const resolved = resolveIronDay(day, currentWeek);
+  const cur = resolved[swapCtx.arrayIdx];
+  const fam = ironFamilies[ironFamilyOf[swapCtx.slot]] || [swapCtx.slot];
+  const inSession = new Set(resolved.filter((_, i) => i !== swapCtx.arrayIdx).map(r => r.id));
+
+  document.getElementById('swapTitle').textContent = '🔄 Swap Lift';
+  document.getElementById('swapSubtitle').textContent =
+    `Now: ${ironDB[cur.id].name}. Pick an alternate for this movement.`;
+
+  const week = currentWeek;
+  document.getElementById('swapScope').innerHTML = `
+    <button class="${swapCtx.scope === 'week' ? 'active' : ''}" onclick="setSwapScope('week')">This week only (Wk ${week})</button>
+    <button class="${swapCtx.scope === 'onward' ? 'active' : ''}" onclick="setSwapScope('onward')">Week ${week} &amp; onward</button>`;
+
+  const rows = fam.map(id => {
+    const d = ironDB[id];
+    const missing = ironMissingEquip(id);
+    const dup = inSession.has(id);
+    const isCur = id === cur.id;
+    if (swapFilterOn && missing.length && !isCur) return '';
+    const disabled = !isCur && (missing.length > 0 || dup);
+    const wt = ironIsMain(id) && getE1RM(id) > 0 ? calcWorkingWeight(id, week) : null;
+    const tier = ironIsMain(id) ? 'Main lift' : 'Accessory';
+    const gear = (d.equip && d.equip.length) ? ironEquipLabels(d.equip) : 'No equipment';
+    const sub = [tier, gear, wt ? '≈ ' + wt + ' lb this week' : ''].filter(Boolean).join(' · ');
+    const state = isCur ? 'Current'
+      : missing.length ? 'Needs ' + ironEquipLabels(missing)
+      : dup ? 'Already in this session' : '';
+    return `<button class="swap-opt ${isCur ? 'current' : ''}" ${disabled ? 'disabled' : ''} onclick="applyIronSwap('${id}')">
+      <span><span class="swap-opt-name">${d.name}</span><span class="swap-opt-sub">${sub}</span></span>
+      <span class="swap-opt-state">${state}</span>
+    </button>`;
+  }).join('');
+
+  document.getElementById('swapList').innerHTML = rows ||
+    `<div style="font-size:0.85rem;color:var(--ink-soft);padding:8px 0;">No alternates fit your equipment. Turn the filter off to see what's missing, or edit your equipment.</div>`;
+}
+
+function applyIronSwap(newId) {
+  if (!swapCtx) return;
+  const { dayIdx, arrayIdx, slot, scope } = swapCtx;
+  const day = activeSchedule[dayIdx];
+  const oldId = resolveIronDay(day, currentWeek)[arrayIdx].id;
+  if (newId === oldId) { closeIronSwap(); return; }
+
+  // Undo the old lift's check-off so XP and the day's progress stay honest
+  if (completedStats[dayIdx] && completedStats[dayIdx].has(oldId)) {
+    completedStats[dayIdx].delete(oldId);
+    const oldData = getIronExerciseData(oldId, currentWeek);
+    if (oldData) removeXP('iron', oldData.xpReward);
+  }
+
+  const hist = ironSwaps[slot] || (ironSwaps[slot] = {});
+  if (scope === 'week') {
+    // Keep next week exactly as it would have been, then override just this week
+    const nextWeek = currentWeek + 1;
+    if (nextWeek <= MAX_WEEKS && hist[nextWeek] === undefined) hist[nextWeek] = resolveIronSlot(slot, nextWeek);
+    hist[currentWeek] = newId;
+  } else {
+    Object.keys(hist).forEach(k => { if (parseInt(k, 10) > currentWeek) delete hist[k]; });
+    hist[currentWeek] = newId;
+  }
+  // Tidy: if everything points back at the original lift, drop the record
+  if (Object.keys(hist).every(k => hist[k] === slot)) delete ironSwaps[slot];
+
+  const name = ironDB[newId].name;
+  closeIronSwap();
+  saveGame(); renderWorkout(); checkBanner();
+  showToast(`🔄 ${name}${scope === 'week' ? ' (this week)' : ''}`);
+}
+
+// ===================================================
 // IRON SETUP MODAL
 // ===================================================
 function openIronSetup() {
@@ -1775,10 +2183,29 @@ function openIronSetup() {
     <div style="font-size:0.75rem;color:var(--ink-faint);margin-bottom:10px;">Leave blank to use bodyweight prescription. Enter your e1RM for weight targets and progressive overload plans.</div>
     ${['squat','bench','deadlift','sumo','ohp'].map(lift => `
       <div class="setup-field">
-        <label>${lift.charAt(0).toUpperCase()+lift.slice(1)} e1RM</label>
+        <label>${ironDB[lift].name} e1RM</label>
         <input type="number" id="si-${lift}" value="${is[lift+'E1RM']||''}" placeholder="lbs (leave blank if unknown)" min="0" step="5">
       </div>
     `).join('')}
+    <details class="setup-details">
+      <summary>Lift variants — your own e1RM (optional)</summary>
+      <div style="font-size:0.75rem;color:var(--ink-faint);margin:8px 0 10px;">Front squat, floor press, RDL and the other variants are estimated from the lift above them. Enter your own number only if you know it.</div>
+      ${ironMainKeys().filter(k => ironDB[k].e1rmBase).map(k => {
+        const est = ironDerivedE1RM(k);
+        const own = (is.variantE1RM || {})[k] || '';
+        return `<div class="setup-field">
+          <label>${ironDB[k].name} e1RM</label>
+          <input type="number" id="si-var-${k}" value="${own}" placeholder="${est ? '≈ ' + est + ' lb (auto from ' + ironDB[ironDB[k].e1rmBase].name + ')' : 'lbs (auto once the parent lift is set)'}" min="0" step="5">
+        </div>`;
+      }).join('')}
+    </details>
+    <div style="border-top:1px solid #f0ebe0;padding-top:14px;margin-top:14px;font-size:0.78rem;font-weight:700;text-transform:uppercase;letter-spacing:0.05em;color:var(--ink-soft);margin-bottom:4px;">Equipment I have</div>
+    <div style="font-size:0.75rem;color:var(--ink-faint);margin-bottom:10px;">Lifts that need gear you turn off are swapped for the closest alternate, and hidden from the swap list.</div>
+    <div class="eq-grid">
+      ${Object.keys(EQUIPMENT).map(k => `
+        <label class="eq-check"><input type="checkbox" id="si-eq-${k}" ${ironEquipOn(k) ? 'checked' : ''}> ${EQUIPMENT[k].label}</label>
+      `).join('')}
+    </div>
   `;
   document.getElementById('ironModal').classList.add('open');
 }
@@ -1790,10 +2217,22 @@ function saveIronSetup() {
     const val = parseFloat(document.getElementById('si-'+lift).value);
     ironSetup[lift+'E1RM'] = isNaN(val) ? 0 : val;
   });
+  // Variant e1RMs (blank = estimate from the parent lift)
+  ironSetup.variantE1RM = {};
+  ironMainKeys().filter(k => ironDB[k].e1rmBase).forEach(k => {
+    const el = document.getElementById('si-var-' + k);
+    const val = el ? parseFloat(el.value) : NaN;
+    if (!isNaN(val) && val > 0) ironSetup.variantE1RM[k] = val;
+  });
+  // Equipment
+  Object.keys(EQUIPMENT).forEach(k => {
+    const el = document.getElementById('si-eq-' + k);
+    if (el) ironSetup.equipment[k] = el.checked;
+  });
   closeIronModal();
   showToast('✅ Iron program saved!');
-  if (currentMode === 'iron') { activeSchedule = generateSchedule(currentFocus); saveGame(); refreshUI(); }
-  else { saveGame(); }
+  // Non-destructive: only days whose lift list actually changed lose their check-offs
+  softRegenerateSchedule();
 }
 
 function closeIronModal() {
