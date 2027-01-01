@@ -238,6 +238,15 @@ wearLook();
   .data-row { display: flex; gap: 8px; flex-wrap: wrap; justify-content: center; }
   .data-btn { background: var(--soft,#ede8de); color: var(--ink); border: none; padding: 7px 14px; border-radius: 8px; font-size: 0.78rem; font-weight: 600; cursor: pointer; transition: background 0.2s; font-family: inherit; }
   .data-btn:hover { background: var(--soft,#dcd5c7); }
+  .cloud-line { font-size: 0.8rem; color: var(--ink-soft); margin: 2px 0 10px; }
+  .cloud-line:empty { display: none; }
+  .cl p { margin: 0 0 12px; line-height: 1.45; font-size: 0.95rem; }
+  .cl label { display: block; font-size: 0.85rem; margin-bottom: 5px; }
+  .cl input { width: 100%; min-height: 46px; font-size: 16px; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--lkx-b); background: transparent; color: inherit; margin-bottom: 12px; }
+  .cl .data-btn { display: block; width: 100%; min-height: 46px; font-size: 0.95rem; margin-bottom: 10px; }
+  .cl .data-btn small { display: block; font-weight: 400; font-size: 0.82rem; margin-top: 2px; }
+  .cl .plain { background: none; text-decoration: underline; font-weight: 400; }
+  .cl .err { color: var(--core); }
   .reset-btn { background: none; border: none; color: var(--ink-faint); font-size: 0.73rem; text-decoration: underline; cursor: pointer; transition: color 0.2s; }
   .reset-btn:hover { color: var(--core); }
 
@@ -402,12 +411,14 @@ html[data-theme][data-theme=rose],html[data-theme][data-theme=burrow],html[data-
 
   <div class="footer-actions">
     <div class="data-row">
+      <button class="data-btn" onclick="openCloud()">☁️ Google backup</button>
       <button class="data-btn" onclick="exportData()">💾 Backup</button>
       <button class="data-btn" onclick="document.getElementById('importFile').click()">📂 Restore</button>
       <button class="data-btn" onclick="openIronSetup()">⚙️ Iron Setup</button>
       <button class="data-btn" onclick="openLooks()">🎨 Looks</button>
       <input type="file" id="importFile" style="display:none" accept=".json" onchange="importData(event)">
     </div>
+    <p class="cloud-line" id="cloudLine" role="status"></p>
     <button class="reset-btn" onclick="hardReset()">Reset All Progress</button>
   </div>
 </main>
@@ -528,6 +539,7 @@ let weightLogs = {}; // { "liftKey_weekNum": { weight, reps, sets } }
 let ironDayOverrides = {}; // { dayIdx: true|false } — per-day iron override
 const timers = {};
 let activeSchedule = [];
+let workoutDates = {}; // { "weekNum_dayIdx": "2027-01-04" } — the day each workout was really done
 let playerStats = { core: { xp: 0, lvl: 1 }, power: { xp: 0, lvl: 1 }, mob: { xp: 0, lvl: 1 }, iron: { xp: 0, lvl: 1 } };
 
 // ===================================================
@@ -550,9 +562,10 @@ function saveGame() {
     playerStats, userOverrides, activeSchedule, ironSetup, weightLogs,
     completedStatsByWeek: serializedAllWeeks, setCompletions, warmupCompletions,
     ironDayOverrides: ironDayOverrides || {},
-    ironSwaps: ironSwaps || {}
+    ironSwaps: ironSwaps || {}, workoutDates
   };
   localStorage.setItem(STORAGE_KEY, JSON.stringify(payload));
+  cloudLater();
 }
 
 function loadGame() {
@@ -575,6 +588,7 @@ function loadGame() {
       warmupCompletions = data.warmupCompletions || {};
       ironDayOverrides = data.ironDayOverrides || {};
       ironSwaps = data.ironSwaps || {};
+      workoutDates = data.workoutDates || {};
       normalizeIronSetup();
       // Load completedStatsByWeek (new format)
       completedStatsByWeek = data.completedStatsByWeek || {};
@@ -608,6 +622,7 @@ function importData(event) {
   reader.onload = function(e) {
     try {
       JSON.parse(e.target.result);
+      if (cloudConn()) cloudKeepOld();
       localStorage.setItem(STORAGE_KEY, e.target.result);
       alert("Progress restored! Reloading...");
       location.reload();
@@ -618,10 +633,172 @@ function importData(event) {
 }
 
 function hardReset() {
-  if (confirm("Reset everything? This cannot be undone.")) {
+  if (confirm(cloudConn() ? "Reset everything, here and in your Google backup?" : "Reset everything? This cannot be undone.")) {
+    if (cloudConn()) cloudKeepOld();
     localStorage.removeItem(STORAGE_KEY); location.reload();
   }
 }
+
+// ===================================================
+// GOOGLE BACKUP (the same Google Sheet and connection as Home Hub)
+// The newest version wins. If two devices both changed, it asks which to keep.
+// ===================================================
+const CLOUD_URL = /^https:\/\/script\.google\.com\/(a\/)?macros\/[\w\-./]+\/exec$/;
+const cloudRead = (k, d) => { try { return JSON.parse(localStorage.getItem(k)) || d; } catch (e) { return d; } };
+const cloudConn = () => cloudRead('dm_conn', null);
+let cloudBusy = null, cloudAgain = false, cloudTimer = null, cloudMsg = '', cloudAsking = false;
+
+function stampDay() {
+  const d = new Date(), k = `${currentWeek}_${currentDayIdx}`;
+  if (!workoutDates[k] || completedStats[currentDayIdx].size === 1)
+    workoutDates[k] = d.getFullYear() + '-' + String(d.getMonth() + 1).padStart(2, '0') + '-' + String(d.getDate()).padStart(2, '0');
+}
+// What counts as a change: everything except which day is on screen and boxes that were only drawn, not ticked
+function cloudHash(p) {
+  const q = { ...p }; delete q.currentDayIdx;
+  ['setCompletions', 'warmupCompletions'].forEach(k => { q[k] = Object.fromEntries(Object.entries(q[k] || {}).filter(([, v]) => Array.isArray(v) ? v.some(Boolean) : v)); });
+  q.completedStatsByWeek = Object.fromEntries(Object.entries(q.completedStatsByWeek || {}).filter(([, w]) => Object.values(w).some(d => d.length)));
+  const sort = v => Array.isArray(v) ? v.map(sort) : v && typeof v === 'object' ? Object.fromEntries(Object.keys(v).sort().map(k => [k, sort(v[k])])) : v;
+  const j = JSON.stringify(sort(q)); let h = 5381;
+  for (let i = 0; i < j.length; i++) h = (h * 33 ^ j.charCodeAt(i)) >>> 0;
+  return h.toString(36) + ':' + j.length;
+}
+const cloudCount = p => Object.values(p.completedStatsByWeek || {}).reduce((n, w) => n + Object.values(w).reduce((a, d) => a + d.length, 0), 0);
+const cloudBlank = p => !p || !(cloudCount(p) || (p.currentWeek || 1) > 1 || Object.keys(p.weightLogs || {}).length || Object.keys(p.userOverrides || {}).length ||
+  Object.values(p.playerStats || {}).some(s => s.xp || s.lvl > 1) || ['squat', 'bench', 'deadlift', 'sumo', 'ohp'].some(k => (p.ironSetup || {})[k + 'E1RM'] > 0));
+function cloudKeepOld() { const v = localStorage.getItem(STORAGE_KEY); if (v && !cloudBlank(cloudRead(STORAGE_KEY, null))) localStorage.setItem('dm_previous', v); }
+
+async function cloudAsk(action, args) {
+  const c = cloudConn(), ctl = new AbortController(), t = setTimeout(() => ctl.abort(), 45000);
+  try {
+    const j = await (await fetch(c.url, { method: 'POST', body: JSON.stringify({ key: c.key, action, args }), signal: ctl.signal })).json();
+    if (!j.ok) throw new Error(j.error || 'The Google script reported a problem.');
+    return j.data;
+  } finally { clearTimeout(t); }
+}
+async function cloudGet() {
+  const u = (await cloudAsk('load', { only: 'm/' })).units || {}, head = u['m/save'];
+  if (!head || !head.v) return null;
+  let s = '';
+  for (let i = 0; i < head.v.n; i++) { const x = u['m/part' + i]; if (!x || x.t !== head.t) throw new Error('The Google copy is incomplete. Nothing here was changed.'); s += x.v; }
+  return { t: head.t, data: JSON.parse(s) };
+}
+// Plain tables for the "Daily Move" tabs in the Sheet
+function cloudTables(p) {
+  const nm = id => (ironDB[id] && ironDB[id].name) || null, days = [], lifts = [];
+  Object.keys(p.completedStatsByWeek).sort((a, b) => a - b).forEach(w => Object.keys(p.completedStatsByWeek[w]).forEach(d => {
+    const L = p.completedStatsByWeek[w][d].map(id => { const iron = nm(id), x = iron ? null : getExerciseData(id, +w); return iron || (x && x.name); }).filter(Boolean);
+    if (L.length) days.push([(p.workoutDates || {})[w + '_' + d] || '', +w, ['Mon', 'Tue', 'Wed', 'Thu', 'Fri', 'Sat', 'Sun'][d], L.length, L.join(', ')]);
+  }));
+  Object.keys(p.weightLogs).forEach(k => { const i = k.lastIndexOf('_'), v = p.weightLogs[k]; if (v && v.weight) lifts.push([+k.slice(i + 1), nm(k.slice(0, i)) || k.slice(0, i), v.weight, v.sets || '', v.reps || '']); });
+  lifts.sort((a, b) => a[0] - b[0]);
+  while (JSON.stringify(days).length > 44000) days.shift();
+  return [{ name: 'Daily Move', head: ['Date', 'Week', 'Day', 'Exercises done', 'What'], rows: days }, { name: 'Daily Move lifts', head: ['Week', 'Lift', 'Weight (lb)', 'Sets', 'Reps'], rows: lifts }];
+}
+async function cloudPut(p, base) {
+  const t = Math.max(Date.now(), base + 1), j = JSON.stringify(p), n = Math.ceil(j.length / 30000), u = {}, T = cloudTables(p);
+  u['m/save'] = { t, v: { n } };
+  for (let i = 0; i < n; i++) u['m/part' + i] = { t, v: j.slice(i * 30000, (i + 1) * 30000) };
+  u['m/days'] = { t, v: T[0] }; u['m/lifts'] = { t, v: T[1] };
+  const done = (p.completedStatsByWeek || {})[p.currentWeek] || {};
+  u['m/now'] = { t, v: { at: t, week: p.currentWeek, days: p.activeSchedule.map((s, i) => { const ids = s.isIron ? resolveIronDay(s, p.currentWeek).map(x => x.id) : s.ids; return { focus: s.focus, total: ids.length, done: ids.filter(id => (done[i] || []).includes(id)).length }; }) } };
+  await cloudAsk('save', { units: u });
+  cloudMark(t, cloudHash(p));
+}
+const cloudMark = (t, h) => localStorage.setItem('dm_sync', JSON.stringify({ t, h, at: Date.now() }));
+function cloudTake(r) {
+  const first = !cloudRead('dm_sync', {}).h, day = currentDayIdx;
+  cloudKeepOld();
+  localStorage.setItem(STORAGE_KEY, JSON.stringify(r.data));
+  loadGame(); if (!first && activeSchedule[day]) currentDayIdx = day;
+  refreshUI(); saveGame();
+  cloudMark(r.t, cloudHash(cloudRead(STORAGE_KEY, {})));
+  showToast('Progress loaded from Google');
+}
+function cloudLater() { if (!cloudConn()) return; clearTimeout(cloudTimer); cloudTimer = setTimeout(cloudSync, 2000); }
+function cloudSync() {
+  clearTimeout(cloudTimer);
+  if (!cloudConn() || cloudAsking) return Promise.resolve();
+  if (cloudBusy) { cloudAgain = true; return cloudBusy; }
+  cloudBusy = (async () => {
+    do {
+      cloudAgain = false;
+      try {
+        const r = await cloudGet();
+        if (!cloudConn()) break;
+        const p = cloudRead(STORAGE_KEY, {}), m = cloudRead('dm_sync', {}), h = cloudHash(p), base = m.t || 0;
+        if (r && r.t > base) {
+          if (cloudHash(r.data) === h) cloudMark(r.t, h);
+          else if (m.h ? h === m.h : cloudBlank(p)) cloudTake(r);
+          else cloudChoose(r, p);
+        } else if (m.h ? h !== m.h || !r : !cloudBlank(p)) await cloudPut(p, Math.max(base, r ? r.t : 0));
+        else cloudMark(base, m.h);
+        cloudMsg = '';
+      } catch (e) { cloudMsg = e.name === 'AbortError' || e instanceof TypeError ? 'Couldn’t reach Google. Your progress is safe on this device.' : e.message; console.error('Google backup:', e); }
+    } while (cloudAgain && !cloudMsg && !cloudAsking);
+  })().finally(() => { cloudBusy = null; cloudLine(); });
+  cloudLine();
+  return cloudBusy;
+}
+function cloudLine() {
+  const el = document.getElementById('cloudLine'), at = cloudRead('dm_sync', {}).at;
+  el.textContent = !cloudConn() ? '' : cloudBusy && !at ? 'Connecting to Google…' : cloudMsg || (at ? 'Google backup checked ' + new Date(at).toLocaleString('en-CA', { month: 'short', day: 'numeric', hour: 'numeric', minute: '2-digit' }) : '');
+  const s = document.getElementById('cloudState'); if (s) { s.textContent = el.textContent; s.classList.toggle('err', !!cloudMsg); }
+}
+function cloudDlg(title, html, lock) {
+  let d = document.getElementById('cloudDlg');
+  if (!d) { d = document.createElement('dialog'); d.id = 'cloudDlg'; d.className = 'lk-dlg cl'; document.body.append(d); }
+  d.oncancel = e => { if (lock) e.preventDefault(); };
+  d.setAttribute('aria-label', title);
+  d.innerHTML = `<div class="lk-dh"><h2>${title}</h2>${lock ? '' : '<button type="button" onclick="this.closest(\'dialog\').close()">Done</button>'}</div>${html}`;
+  if (!d.open) d.showModal();
+  return d;
+}
+function cloudChoose(r, p) {
+  cloudAsking = true;
+  const say = x => `Week ${x.currentWeek || 1}, ${cloudCount(x)} exercise${cloudCount(x) === 1 ? '' : 's'} done`;
+  const d = cloudDlg('Which progress is right?', `<p>Google and this device have different progress. Pick the one to keep on both.</p>
+    <button type="button" class="data-btn" id="cGoogle">Use Google’s<small>${say(r.data)}, saved ${new Date(r.t).toLocaleDateString('en-CA', { month: 'long', day: 'numeric' })}</small></button>
+    <button type="button" class="data-btn" id="cHere">Use this device’s<small>${say(p)}</small></button>`, true);
+  const end = () => { cloudAsking = false; d.close(); cloudSync(); };
+  d.querySelector('#cGoogle').onclick = () => { cloudTake(r); end(); };
+  d.querySelector('#cHere').onclick = () => { localStorage.setItem('dm_previous', JSON.stringify(r.data)); cloudMark(r.t, 'replace'); end(); };
+}
+function openCloud() {
+  const old = cloudRead('dm_previous', null);
+  if (cloudConn()) {
+    cloudDlg('Google backup', `<p id="cloudState"></p><p>Every change is saved to your Home Hub data sheet, in the Daily Move tabs.</p>
+      <button type="button" class="data-btn" onclick="cloudSync()">Check now</button>
+      ${old ? `<button type="button" class="data-btn" onclick="cloudUndo()">Bring back the earlier progress<small>Week ${old.currentWeek || 1}, ${cloudCount(old)} exercises done</small></button>` : ''}
+      <button type="button" class="data-btn plain" onclick="cloudLeave()">Disconnect this device</button>`);
+    cloudLine(); return;
+  }
+  const d = cloudDlg('Google backup', `<p>Keeps your progress safe in your Google Sheet and the same on every device, including the Home Screen app.</p>
+    ${cloudRead('hub_conn', null) ? '<button type="button" class="data-btn" id="cHub">Use Home Hub’s connection</button>' : ''}
+    <form><label for="cIn">Paste your Home Hub connection. It’s in your Home Hub data sheet: the Connect tab, cell B3.</label>
+    <input id="cIn" type="text" autocomplete="off" autocapitalize="off" spellcheck="false" required><p class="err" id="cErr" role="alert"></p><button class="data-btn">Connect</button></form>`);
+  const go = async c => {
+    const err = d.querySelector('#cErr');
+    if (!CLOUD_URL.test(c.url || '') || !c.key) { err.textContent = 'That doesn’t look right. Copy all of cell B3: an address ending in /exec, then | and the key.'; return; }
+    err.textContent = ''; localStorage.setItem('dm_conn', JSON.stringify(c)); localStorage.removeItem('dm_sync'); cloudMsg = '';
+    await cloudSync();
+    if (cloudMsg) { localStorage.removeItem('dm_conn'); const m = cloudMsg; cloudMsg = ''; cloudLine(); err.textContent = m; return; }
+    if (!cloudAsking) openCloud();
+  };
+  const hub = d.querySelector('#cHub'); if (hub) hub.onclick = () => go(cloudRead('hub_conn', {}));
+  d.querySelector('form').onsubmit = e => { e.preventDefault(); const [u, k] = d.querySelector('#cIn').value.split('|'); go({ url: u.trim(), key: (k || '').trim() }); };
+}
+function cloudUndo() {
+  const old = localStorage.getItem('dm_previous'); if (!old || !confirm('Replace the progress shown now with the earlier one?')) return;
+  const now = localStorage.getItem(STORAGE_KEY); localStorage.setItem(STORAGE_KEY, old); localStorage.setItem('dm_previous', now);
+  loadGame(); refreshUI(); saveGame(); cloudSync(); document.getElementById('cloudDlg').close(); showToast('Earlier progress is back');
+}
+function cloudLeave() {
+  if (!confirm('Stop backing up from this device? Nothing is deleted.')) return;
+  localStorage.removeItem('dm_conn'); localStorage.removeItem('dm_sync'); cloudMsg = ''; cloudLine(); document.getElementById('cloudDlg').close();
+}
+document.addEventListener('visibilitychange', () => cloudSync());
+window.addEventListener('online', () => cloudSync());
 
 // ===================================================
 // RPG SYSTEM
@@ -1944,7 +2121,7 @@ function toggleCheck(e, exId, cat, xp) {
     document.getElementById('card-'+exId).classList.remove('completed');
     removeXP(cat, xp);
   } else {
-    checkedSet.add(exId);
+    checkedSet.add(exId); stampDay();
     document.getElementById('chk-'+exId).classList.add('checked');
     document.getElementById('card-'+exId).classList.add('completed');
     addXP(cat, xp);
@@ -1968,7 +2145,7 @@ function toggleSet(setKey, setIdx) {
 
   // Auto-complete exercise if all sets done
   const allDone = setCompletions[setKey].every(v => v);
-  const exId = setKey.split('_')[0];
+  const exId = setKey.split('_').slice(0, -2).join('_'); // ids have underscores in them, like c_iso
   if (allDone && !completedStats[currentDayIdx].has(exId)) {
     // Determine cat & xp from the right db
     let cat, xp;
@@ -1979,7 +2156,7 @@ function toggleSet(setKey, setIdx) {
       const data = getExerciseData(exId, currentWeek);
       cat = data ? data.trackCat : 'core'; xp = data ? data.xpReward : 20;
     }
-    completedStats[currentDayIdx].add(exId);
+    completedStats[currentDayIdx].add(exId); stampDay();
     const chkEl = document.getElementById('chk-'+exId);
     const cardEl = document.getElementById('card-'+exId);
     if (chkEl) chkEl.classList.add('checked');
@@ -2422,6 +2599,7 @@ function boot() {
 }
 
 boot();
+cloudSync();
 </script>
 </body>
 </html>
